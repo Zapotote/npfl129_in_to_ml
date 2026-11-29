@@ -22,16 +22,193 @@ import sklearn.model_selection
 
 parser = argparse.ArgumentParser()
 # These arguments will be set appropriately by ReCodEx, even if you change them.
-parser.add_argument("--bagging", default=False, action="store_true", help="Perform bagging")
+parser.add_argument("--bagging", default=True, action="store_true", help="Perform bagging")
 parser.add_argument("--dataset", default="wine", type=str, help="Dataset to use")
 parser.add_argument("--feature_subsampling", default=1.0, type=float, help="What fraction of features to subsample")
-parser.add_argument("--max_depth", default=None, type=int, help="Maximum decision tree depth")
+parser.add_argument("--max_depth", default=3, type=int, help="Maximum decision tree depth")
 parser.add_argument("--recodex", default=False, action="store_true", help="Running in ReCodEx")
 parser.add_argument("--seed", default=73, type=int, help="Random seed")
 parser.add_argument("--test_size", default=0.25, type=lambda x: int(x) if x.isdigit() else float(x), help="Test size")
-parser.add_argument("--trees", default=1, type=int, help="Number of trees in the forest")
+parser.add_argument("--trees", default=10, type=int, help="Number of trees in the forest")
 # If you add more arguments, ReCodEx will keep them with your default values.
 
+class Node:
+    def __init__(self, indices, depth, prediction):
+        self.indices = indices
+        self.depth = depth
+        self.prediction = prediction
+
+        self.feature = None
+        self.threshold = None
+
+        self.left = None
+        self.right = None
+
+    def is_leaf(self):
+        return self.left is None and self.right is None
+
+
+class DecisionTree:
+    def __init__(self, max_depth, subsample_features):
+        self.max_depth = max_depth
+        self.subsample_features = subsample_features
+        self.root = None
+
+    def compute_criterion(self, target):
+        if len(target) == 0:
+            return 0.0
+
+        counts = np.bincount(target)
+        probabilities = counts / len(target)
+
+        probabilities = probabilities[probabilities > 0]
+
+        return -len(target) * np.sum(probabilities * np.log(probabilities))
+
+    def create_node(self, indices, depth):
+        target = self.target[indices]
+        prediction = np.argmax(np.bincount(target))
+
+        return Node(indices, depth, prediction)
+
+    def can_split(self, node):
+        if self.max_depth is not None:
+            if node.depth >= self.max_depth:
+                return False
+
+        if self.compute_criterion(self.target[node.indices]) == 0:
+            return False
+
+        return True
+
+    def find_best_split(self, node):
+        if not self.can_split(node):
+            return None
+
+        features = self.subsample_features(self.data.shape[1])
+
+        node_criterion = self.compute_criterion(self.target[node.indices])
+
+        best_difference = 0.0
+        best_split = None
+
+        for feature in features:
+            feature_values = self.data[node.indices, feature]
+
+            values = np.unique(feature_values)
+            thresholds = (values[:-1] + values[1:]) / 2
+
+            for threshold in thresholds:
+                mask = feature_values <= threshold
+
+                left_indices = node.indices[mask]
+                right_indices = node.indices[~mask]
+
+                left_criterion = self.compute_criterion(self.target[left_indices])
+
+                right_criterion = self.compute_criterion(self.target[right_indices])
+
+                difference = (left_criterion + right_criterion - node_criterion)
+
+                if difference < best_difference:
+                    best_difference = difference
+
+                    best_split = (
+                        feature,
+                        threshold,
+                        left_indices,
+                        right_indices
+                    )
+
+        return best_split
+
+    def split_node(self, node, split):
+        feature, threshold, left_indices, right_indices = split
+
+        node.feature = feature
+        node.threshold = threshold
+
+        node.left = self.create_node(left_indices, node.depth + 1)
+
+        node.right = self.create_node(right_indices, node.depth + 1)
+
+    def build_recursive(self, node):
+        split = self.find_best_split(node)
+
+        if split is None:
+            return
+
+        self.split_node(node, split)
+
+        self.build_recursive(node.left)
+        self.build_recursive(node.right)
+
+    def fit(self, data, target):
+        self.data = data
+        self.target = target
+
+        indices = np.arange(len(target))
+
+        self.root = self.create_node(indices, 0)
+
+        self.build_recursive(self.root)
+
+        return self
+
+    def predict_one(self, example):
+        node = self.root
+
+        while not node.is_leaf():
+            if example[node.feature] <= node.threshold:
+                node = node.left
+            else:
+                node = node.right
+
+        return node.prediction
+
+    def predict(self, data):
+        return np.array([
+            self.predict_one(example)
+            for example in data
+        ])
+
+
+class RandomForest:
+    def __init__(self, trees, max_depth, bagging, subsample_features, bootstrap_dataset):
+
+        self.number_of_trees = trees
+        self.max_depth = max_depth
+        self.bagging = bagging
+
+        self.subsample_features = subsample_features
+        self.bootstrap_dataset = bootstrap_dataset
+
+        self.trees = []
+
+    def fit(self, data, target):
+        self.trees = []
+
+        for _ in range(self.number_of_trees):
+            tree = DecisionTree(self.max_depth,self.subsample_features)
+
+            if self.bagging:
+                indices = self.bootstrap_dataset(data)
+
+                tree.fit(data[indices], target[indices])
+            else:
+                tree.fit(data, target)
+
+            self.trees.append(tree)
+
+        return self
+
+    def predict_one(self, example):
+        predictions = [tree.predict_one(example) for tree in self.trees]
+
+        return np.argmax(np.bincount(predictions))
+
+    def predict(self, data):
+        return np.array([self.predict_one(example)for example in data])
 
 def main(args: argparse.Namespace) -> tuple[float, float]:
     # Use the given dataset.
@@ -81,9 +258,19 @@ def main(args: argparse.Namespace) -> tuple[float, float]:
     #
     # During prediction, use voting to find the most frequent class for a given
     # input, choosing the one with the smallest class number in case of a tie.
+    model = RandomForest(
+        trees=args.trees,
+        max_depth=args.max_depth,
+        bagging=args.bagging,
+        subsample_features=subsample_features,
+        bootstrap_dataset=bootstrap_dataset
+    )
 
+    model.fit(train_data, train_target)
     # TODO: Finally, measure the training and testing accuracy.
-    train_accuracy, test_accuracy = ...
+    train_accuracy = sklearn.metrics.accuracy_score(train_target, model.predict(train_data))
+
+    test_accuracy = sklearn.metrics.accuracy_score(test_target, model.predict(test_data))
 
     return 100 * train_accuracy, 100 * test_accuracy
 

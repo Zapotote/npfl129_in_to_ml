@@ -65,11 +65,15 @@ def main(args: argparse.Namespace) -> tuple[float, float]:
         sentences = generator.choice(data.sentences, size=len(data.sentences), replace=True)
 
         # TODO: Append the average of human ratings of `sentences` to `human_ratings`.
-        human_ratings.append(...)
+        human_ratings.append(np.mean([s.human_rating for s in sentences]))
 
         # TODO: Compute TP, FP, FN counts of predicted edits in `sentences`
         # and append them to `predictions`.
-        predictions.append(...)
+        tp = sum(s.predicted_correct for s in sentences)
+        fp = sum(s.predicted_edits - s.predicted_correct for s in sentences)
+        fn = sum(s.gold_edits - s.predicted_correct for s in sentences)
+
+        predictions.append((tp, fp, fn))
 
     # Compute Pearson correlation between F_beta score and human ratings
     # for betas between 0 and 2.
@@ -81,7 +85,21 @@ def main(args: argparse.Namespace) -> tuple[float, float]:
         # the counts in `predictions` and then manually compute the Pearson
         # correlation between the computed scores and `human_ratings`. Append
         # the result to `correlations`.
-        correlations.append(...)
+        scores = []
+
+        for tp, fp, fn in predictions:
+            score = ((1 + beta ** 2) * tp) / ((1 + beta ** 2) * tp + beta ** 2 * fn + fp)
+            scores.append(score)
+
+        x = np.array(scores)
+        y = np.array(human_ratings)
+
+        x = x - np.mean(x)
+        y = y - np.mean(y)
+
+        correlation = np.dot(x, y) / np.sqrt(np.dot(x, x) * np.dot(y, y))
+
+        correlations.append(correlation)
 
     if args.plot:
         import matplotlib.pyplot as plt
@@ -92,7 +110,10 @@ def main(args: argparse.Namespace) -> tuple[float, float]:
 
     # TODO: Assign the highest correlation to `best_correlation` and
     # store corresponding beta to `best_beta`.
-    best_beta, best_correlation = ...
+    best_index = np.argmax(correlations)
+
+    best_beta = betas[best_index]
+    best_correlation = correlations[best_index]
 
     return best_beta, best_correlation
 
